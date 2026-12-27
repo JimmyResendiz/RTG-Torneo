@@ -157,6 +157,7 @@ export default function App() {
   const [editingGameIdVal, setEditingGameIdVal] = useState('');
 
   const [confirmDialog, setConfirmDialog] = useState(null);
+  const [confirmInput, setConfirmInput] = useState('');
   const [feedback, setFeedback] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -291,6 +292,7 @@ export default function App() {
     const onKeyDown = (e) => {
       if (e.key === 'Escape') {
         setConfirmDialog(null);
+        setConfirmInput('');
         setShowPlayersModal(false);
         setSelectedPlayer(null);
         setEditingMatch(null);
@@ -875,6 +877,7 @@ export default function App() {
   const handleResetRoulette = () => {
     if (!isAdmin || saving) return;
     const playedCount = round1Matches.filter((m) => m.played && !m.is_bye && m.player2_id).length;
+    setConfirmInput('');
     setConfirmDialog({
       title: '¿Reiniciar la Ruleta y Ronda 1?',
       message:
@@ -884,6 +887,92 @@ export default function App() {
       confirmLabel: 'Sí, reiniciar',
       danger: true,
       onConfirm: executeResetRoulette,
+    });
+  };
+
+  const executeResetActiveRound = async (roundNum) => {
+    if (!isAdmin || saving) return;
+    setSaving(true);
+    const { error } = await supabase.from('matches').delete().eq('round', roundNum);
+    if (error) {
+      showToast(error.message, 'error');
+    } else {
+      if (roundNum === 1) {
+        setRoulettePendingFirstId(null);
+        setRouletteLastPicked('—');
+        wheelRotationRef.current = 0;
+      }
+      showToast(`Ronda ${roundNum} reiniciada`, 'gold');
+      await loadData(session.user.id);
+    }
+    setSaving(false);
+  };
+
+  const handleResetActiveRound = () => {
+    if (!isAdmin || saving || roundMatches.length === 0) return;
+    const roundNum = activeRound;
+    const playedCount = roundMatches.filter((m) => m.played && !m.is_bye && m.player2_id).length;
+    setConfirmInput('');
+    setConfirmDialog({
+      title: `¿Reiniciar Ronda ${roundNum}?`,
+      message:
+        playedCount > 0
+          ? `¡Cuidado! Hay ${playedCount} resultado(s) ya registrado(s) en la Ronda ${roundNum}. Se borrarán todos los duelos y marcadores de esta ronda.`
+          : `Se eliminarán todos los enfrentamientos actuales de la Ronda ${roundNum}.`,
+      confirmLabel: `Sí, reiniciar R${roundNum}`,
+      danger: true,
+      onConfirm: () => executeResetActiveRound(roundNum),
+    });
+  };
+
+  const executeResetTournament = async () => {
+    if (!isAdmin || saving) return;
+    setSaving(true);
+    const { error: matchesError } = await supabase.from('matches').delete().gte('round', 1);
+    if (matchesError) {
+      showToast(`Error al limpiar rondas: ${matchesError.message}`, 'error');
+      setSaving(false);
+      return;
+    }
+
+    const { error: finalsError } = await supabase
+      .from('finals')
+      .update({
+        player1_id: null,
+        player2_id: null,
+        kills1: 0,
+        kills2: 0,
+        played: false,
+        updated_at: new Date().toISOString(),
+      })
+      .in('stage', ['semi1', 'semi2', 'third']);
+
+    if (finalsError) {
+      showToast(`Rondas limpiadas, pero hubo un error en Finales: ${finalsError.message}`, 'error');
+    } else {
+      showToast('Torneo reiniciado por completo. ¡Listo para uno nuevo!', 'success');
+    }
+
+    setRoulettePendingFirstId(null);
+    setRouletteLastPicked('—');
+    wheelRotationRef.current = 0;
+    setActiveRound(1);
+    setShowPlayersModal(false);
+    await loadData(session.user.id);
+    setSaving(false);
+  };
+
+  const handleResetTournament = () => {
+    if (!isAdmin || saving) return;
+    setConfirmInput('');
+    setConfirmDialog({
+      title: '¿Reiniciar Torneo Completo?',
+      message:
+        'Se borrarán TODAS las rondas (1 a 4), todos los resultados y se limpiarán las llaves de Finales. Los jugadores, sus game_id y las cuentas se conservan intactos.',
+      requireText: 'REINICIAR',
+      confirmLabel: 'Reiniciar todo',
+      danger: true,
+      onConfirm: executeResetTournament,
     });
   };
 
@@ -1509,6 +1598,17 @@ export default function App() {
                   {roundMatches.length > 0 && (
                     <button type="button" className="copy-btn" onClick={handleCopyRoundSummary}>
                       📋 Copiar R{activeRound}
+                    </button>
+                  )}
+                  {isAdmin && roundMatches.length > 0 && (
+                    <button
+                      type="button"
+                      className="copy-btn"
+                      style={{ color: 'var(--danger)', borderColor: 'rgba(248, 113, 113, 0.35)' }}
+                      disabled={saving}
+                      onClick={handleResetActiveRound}
+                    >
+                      Reiniciar R{activeRound}
                     </button>
                   )}
                 </div>
@@ -2205,24 +2305,67 @@ export default function App() {
 
       {/* MODAL: CONFIRMACIÓN */}
       {confirmDialog && (
-        <div className="modal-backdrop" style={{ zIndex: 70 }} onClick={() => setConfirmDialog(null)}>
+        <div
+          className="modal-backdrop"
+          style={{ zIndex: 70 }}
+          onClick={() => {
+            setConfirmDialog(null);
+            setConfirmInput('');
+          }}
+        >
           <div className="card card-gold modal-card" style={{ maxWidth: 420 }} onClick={(e) => e.stopPropagation()}>
             <div style={{ padding: '18px 20px', borderBottom: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
               <strong>{confirmDialog.title}</strong>
-              <button className="btn btn-ghost" style={{ padding: '4px 10px' }} onClick={() => setConfirmDialog(null)}>✕</button>
+              <button
+                className="btn btn-ghost"
+                style={{ padding: '4px 10px' }}
+                onClick={() => {
+                  setConfirmDialog(null);
+                  setConfirmInput('');
+                }}
+              >
+                ✕
+              </button>
             </div>
             <div style={{ padding: 20, display: 'flex', flexDirection: 'column', gap: 16 }}>
               <p style={{ fontSize: '0.86rem', color: '#d4d4d8', lineHeight: 1.55 }}>{confirmDialog.message}</p>
+              {confirmDialog.requireText && (
+                <div>
+                  <label style={{ fontSize: '0.74rem', color: 'var(--muted)', display: 'block', marginBottom: 6 }}>
+                    Escribe <strong style={{ color: '#fca5a5' }}>{confirmDialog.requireText}</strong> para confirmar:
+                  </label>
+                  <input
+                    className="input"
+                    placeholder={confirmDialog.requireText}
+                    value={confirmInput}
+                    onChange={(e) => setConfirmInput(e.target.value)}
+                    autoFocus
+                  />
+                </div>
+              )}
               <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 8 }}>
-                <button type="button" className="btn btn-ghost" onClick={() => setConfirmDialog(null)}>
+                <button
+                  type="button"
+                  className="btn btn-ghost"
+                  onClick={() => {
+                    setConfirmDialog(null);
+                    setConfirmInput('');
+                  }}
+                >
                   Cancelar
                 </button>
                 <button
                   type="button"
                   className={`btn ${confirmDialog.danger ? 'btn-danger' : 'btn-light'}`}
+                  disabled={
+                    saving ||
+                    (Boolean(confirmDialog.requireText) &&
+                      confirmInput.trim().toUpperCase() !== confirmDialog.requireText.toUpperCase())
+                  }
                   onClick={async () => {
                     const fn = confirmDialog.onConfirm;
                     setConfirmDialog(null);
+                    setConfirmInput('');
                     if (fn) await fn();
                   }}
                 >
@@ -2358,6 +2501,19 @@ export default function App() {
                   </div>
                 );
               })}
+              {isAdmin && (
+                <div style={{ marginTop: 8, paddingTop: 14, borderTop: '1px solid var(--border-subtle)', display: 'flex', justifyContent: 'flex-end' }}>
+                  <button
+                    type="button"
+                    className="btn btn-ghost"
+                    style={{ fontSize: '0.78rem', padding: '8px 14px', color: 'var(--danger)', borderColor: 'rgba(248, 113, 113, 0.35)' }}
+                    disabled={saving}
+                    onClick={handleResetTournament}
+                  >
+                    Reiniciar Torneo Completo
+                  </button>
+                </div>
+              )}
             </div>
             <div className="modal-footer">
               <span>RTG • Riatudos Gaming</span>
